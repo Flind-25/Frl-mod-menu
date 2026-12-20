@@ -1,4 +1,4 @@
-// FlindPhys v5 - FiveM-style physics for FR Legends 0.4.9 (armeabi-v7a, ARM mode)
+// FlindPhys v5.1 - FiveM-style physics for FR Legends 0.4.9 (armeabi-v7a, ARM mode)
 // Tires at 0% (slide) + car weight + car torque (works even with no grip) + optional no body damage.
 // Nothing is patched at game start: it all goes in when you first touch the menu,
 // every target's opcodes are verified first, and code pages never lose execute permission.
@@ -88,18 +88,13 @@ static void applyDrive(void* self) {
     float thr = (dv && !((uintptr_t)dv & 3)) ? *(float*)dv : 0.0f;
     gDbgSpd = *spd; gDbgVel = vlen; gDbgThr = thr;
 
-    // Direct forward push: works even when the tires give no traction at all.
-    if (t > 1.0f && thr > 0.05f && isfinite(thr)) {
+    // Direct forward push on the scalar speed (velocity is a unit direction vector: never touched).
+    // Works even when the tires give no traction at all.
+    if (t > 1.0f && thr > 0.05f && isfinite(thr) && isfinite(*spd) && fabsf(*spd) < 1000.0f) {
         float dt = *(float*)(c + C_DT);
         if (!(dt > 0.0005f && dt < 0.1f)) dt = 1.0f / 60.0f;
         float a = (t - 1.0f) * PUSH_K * (thr > 1.0f ? 1.0f : thr) / w * dt;
-        float dir[3] = {vel[0], vel[1], vel[2]};
-        float l = vlen;
-        if (!(l > 0.5f)) { const float* md = (const float*)(c + C_MOVEDIR); dir[0]=md[0]; dir[1]=md[1]; dir[2]=md[2]; l = sqrtf(dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2]); }
-        if (l > 0.0001f && isfinite(l) && isfinite(a)) {
-            vel[0] += dir[0] / l * a; vel[1] += dir[1] / l * a; vel[2] += dir[2] / l * a;
-            *spd += a;
-        }
+        if (isfinite(a)) *spd += a;
     }
 }
 
@@ -132,11 +127,11 @@ static bool verify(const Sig& s) {
 
 // Pages stay executable the whole time (RWX), so running threads never fault.
 static bool writeWord(uint32_t* addr, uint32_t v) {
-    uintptr_t page = (uintptr_t)addr & ~(uintptr_t)0xFFF;
-    if (mprotect((void*)page, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return false;
+    uintptr_t page = (uintptr_t)addr & ~(uintptr_t)0xFFF; // a 4-byte aligned word never crosses a page
+    if (mprotect((void*)page, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return false;
     *addr = v;
     __builtin___clear_cache((char*)addr, (char*)(addr + 1));
-    mprotect((void*)page, 0x2000, PROT_READ | PROT_EXEC);
+    mprotect((void*)page, 0x1000, PROT_READ | PROT_EXEC);
     return true;
 }
 
@@ -161,25 +156,33 @@ static int InlineHook(const Sig& s, void* replace, void** orig) {
     if (mprotect((void*)((uintptr_t)tr & ~(uintptr_t)0xFFF), 4096, PROT_READ | PROT_EXEC) != 0) return 3;
     __builtin___clear_cache((char*)tr, (char*)(tr + 4));
     uintptr_t page = (uintptr_t)t & ~(uintptr_t)0xFFF;
-    if (mprotect((void*)page, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 4;
+    uintptr_t len = (((uintptr_t)t + 8 + 0xFFF) & ~(uintptr_t)0xFFF) - page; // only the page(s) the 8 bytes touch
+    if (mprotect((void*)page, len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 4;
     t[1] = (uint32_t)(uintptr_t)replace;
     t[0] = 0xE51FF004;
-    mprotect((void*)page, 0x2000, PROT_READ | PROT_EXEC);
+    mprotect((void*)page, len, PROT_READ | PROT_EXEC);
     __builtin___clear_cache((char*)t, (char*)(t + 2));
     *orig = (void*)tr;
     return 0;
 }
 
 // Tires at 0%: get_tireBroken always returns true ("bx lr ; mov r0,#1"), restored when switched off.
+// Only touches memory when a switch actually changed.
+static int gAppliedTire = 0, gAppliedDmg = 0;
 static void applyPatches() {
     if (!gInstalled) return;
-    if (gOkBreak) {
+    int wantTire = gTire0.load() ? 1 : 0, wantDmg = gNoDamage.load() ? 1 : 0;
+    if (gOkBreak && wantTire != gAppliedTire) {
         uint32_t* t = (uint32_t*)(gBase + S_TIRE_BROKEN.rva);
-        if (gTire0.load()) { writeWord(t + 1, 0xE12FFF1E); writeWord(t, 0xE3A00001); }
-        else               { writeWord(t, S_TIRE_BROKEN.w0); writeWord(t + 1, S_TIRE_BROKEN.w1); }
+        if (wantTire) { writeWord(t + 1, 0xE12FFF1E); writeWord(t, 0xE3A00001); }
+        else          { writeWord(t, S_TIRE_BROKEN.w0); writeWord(t + 1, S_TIRE_BROKEN.w1); }
+        gAppliedTire = wantTire;
     }
-    if (gOkDrop)   writeWord((uint32_t*)(gBase + S_DROP.rva),   gNoDamage.load() ? 0xE12FFF1E : S_DROP.w0);   // bx lr
-    if (gOkDeform) writeWord((uint32_t*)(gBase + S_DEFORM.rva), gNoDamage.load() ? 0xE12FFF1E : S_DEFORM.w0); // bx lr
+    if (wantDmg != gAppliedDmg) {
+        if (gOkDrop)   writeWord((uint32_t*)(gBase + S_DROP.rva),   wantDmg ? 0xE12FFF1E : S_DROP.w0);   // bx lr
+        if (gOkDeform) writeWord((uint32_t*)(gBase + S_DEFORM.rva), wantDmg ? 0xE12FFF1E : S_DEFORM.w0); // bx lr
+        gAppliedDmg = wantDmg;
+    }
 }
 
 static void install() {
@@ -215,8 +218,8 @@ JNIEXPORT void JNICALL Java_com_flind_menu_Native_setBool(JNIEnv*, jclass, jint 
 JNIEXPORT jint JNICALL Java_com_flind_menu_Native_status(JNIEnv*, jclass) { return gStatus.load(); }
 JNIEXPORT jstring JNICALL Java_com_flind_menu_Native_debug(JNIEnv* env, jclass) {
     char b[160];
-    snprintf(b, sizeof b, "err=%d calls=%d mv=%d thr=%.1f spd=%.1f vel=%.1f accl=%.2f>%.2f",
-             gErr.load(), gCalls.load(), gDbgMv.load(), gDbgThr.load(), gDbgSpd.load(), gDbgVel.load(),
+    snprintf(b, sizeof b, "m=%x err=%d calls=%d mv=%d thr=%.1f spd=%.1f vel=%.1f accl=%.2f>%.2f",
+             gStatus.load(), gErr.load(), gCalls.load(), gDbgMv.load(), gDbgThr.load(), gDbgSpd.load(), gDbgVel.load(),
              gDbgAccBase.load(), gDbgAccEff.load());
     return env->NewStringUTF(b);
 }
