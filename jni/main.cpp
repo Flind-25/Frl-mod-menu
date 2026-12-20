@@ -8,7 +8,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <atomic>
-#include "dobby.h"
+#include <sys/mman.h>
 
 #define TAG "FlindPhys"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -79,10 +79,33 @@ static uintptr_t findBase(const char* lib) {
     return base;
 }
 
+// Minimal ARM-mode inline hook (all targets start with non-PC-relative instructions).
+// Overwrites the first 8 bytes with "ldr pc,[pc,#-4]; .word replace" and builds a
+// trampoline holding the stolen 8 bytes + a jump back to target+8.
+static int InlineHook(void* target, void* replace, void** orig) {
+    uint32_t* t = (uint32_t*)target;
+    uint32_t* tr = (uint32_t*)mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tr == (uint32_t*)MAP_FAILED) return -1;
+    tr[0] = t[0];
+    tr[1] = t[1];
+    tr[2] = 0xE51FF004; // ldr pc, [pc, #-4]
+    tr[3] = (uint32_t)(uintptr_t)t + 8;
+    __builtin___clear_cache((char*)tr, (char*)(tr + 4));
+    uintptr_t page = (uintptr_t)t & ~(uintptr_t)0xFFF;
+    if (mprotect((void*)page, 0x2000, PROT_READ | PROT_WRITE) != 0) return -2;
+    t[0] = 0xE51FF004;
+    t[1] = (uint32_t)(uintptr_t)replace;
+    mprotect((void*)page, 0x2000, PROT_READ | PROT_EXEC);
+    __builtin___clear_cache((char*)t, (char*)(t + 2));
+    *orig = (void*)tr;
+    return 0;
+}
+
 #define INSTALL(bit, rv, hk, orig)                                                   \
     do {                                                                              \
         void* a = (void*)(base + (rv));                                               \
-        if (DobbyHook(a, (void*)(hk), (void**)&(orig)) == 0) gStatus |= (1 << (bit)); \
+        if (InlineHook(a, (void*)(hk), (void**)&(orig)) == 0) gStatus |= (1 << (bit)); \
         else LOGI("hook %d failed", (bit));                                           \
     } while (0)
 
