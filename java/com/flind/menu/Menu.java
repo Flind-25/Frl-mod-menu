@@ -31,7 +31,7 @@ public final class Menu {
     private static final float[] MAX = {5.0f, 5.0f};
     private static SharedPreferences prefs;
     private static final SeekBar[] bars = new SeekBar[2]; // 0 car weight, 1 car torque
-    private static final Switch[] sw = new Switch[4]; // 1 no damage, 3 tires at 0%
+    private static final Switch[] sw = new Switch[6]; // 1 no damage, 3 tires at 0%, 4 car hook, 5 apply torque/weight
 
     // call from UnityPlayerActivity.onResume
     public static void start(final Activity a) {
@@ -92,7 +92,7 @@ public final class Menu {
         panel.addView(stock);
         String crash = readCrash(a);
         if (crash != null) {
-            TextView ct = label(a, "LAST CRASH (send me a screenshot):\n" + crash, 10);
+            TextView ct = label(a, "LAST CRASH/HANG (send me a screenshot):\n" + crash, 10);
             ct.setTextColor(0xFFFF8080);
             panel.addView(ct);
         }
@@ -107,6 +107,8 @@ public final class Menu {
         }, 700);
 
         sw[3] = toggle(a, panel, "Tires at 0% (slide / FiveM)", 3);
+        sw[4] = toggle(a, panel, "Car hook (reads only)", 4);
+        sw[5] = toggle(a, panel, "Apply torque / weight", 5);
         bars[0] = slider(a, panel, "Car weight (higher = slower)", 0, 0.5f, 5.0f, 1.0f);
         bars[1] = slider(a, panel, "Car torque (higher = more power)", 1, 0.5f, 5.0f, 1.0f);
         sw[1] = toggle(a, panel, "No body damage", 1);
@@ -117,6 +119,8 @@ public final class Menu {
                 set(bars[1], 0.5f, 5.0f, 2.0f);
                 sw[3].setChecked(true);
                 sw[1].setChecked(true);
+                sw[4].setChecked(true);
+                sw[5].setChecked(true);
                 arm();
             }
         });
@@ -126,6 +130,8 @@ public final class Menu {
                 set(bars[1], 0.5f, 5.0f, 1.0f);
                 sw[3].setChecked(false);
                 sw[1].setChecked(false);
+                sw[4].setChecked(false);
+                sw[5].setChecked(false);
                 arm();
             }
         });
@@ -160,8 +166,8 @@ public final class Menu {
     // Nothing touches the game until the first real interaction with the menu.
     private static void arm() {
         try {
-            pushAll();
             if (!armed) { armed = true; Native.setBool(2, true); }
+            pushAll();
             refreshStatus();
         } catch (Throwable t) {
             if (statusTv != null) statusTv.setText("Native lib not loaded");
@@ -185,7 +191,7 @@ public final class Menu {
     private static void refreshStatus() {
         if (statusTv == null) return;
         try {
-            statusTv.setText("Hooks: " + Integer.bitCount(Native.status()) + "/4  " + Native.debug());
+            statusTv.setText(Native.debug());
         } catch (Throwable t) {
             statusTv.setText("Native lib not loaded");
         }
@@ -195,6 +201,8 @@ public final class Menu {
         for (int i = 0; i < 2; i++) Native.setFloat(i, val(bars[i], MIN[i], MAX[i]));
         Native.setBool(1, sw[1].isChecked());
         Native.setBool(3, sw[3].isChecked());
+        Native.setBool(4, sw[4].isChecked());
+        Native.setBool(5, sw[5].isChecked());
     }
 
     private static float val(SeekBar b, float min, float max) { return min + (max - min) * b.getProgress() / 1000f; }
