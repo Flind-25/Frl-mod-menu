@@ -23,11 +23,11 @@ public final class Menu {
 
     private static boolean started, armed;
     private static TextView statusTv;
-    private static final float[] MIN = {0.5f, 0f, 0f, 0f, 0.5f, 0.5f, 0.5f};
-    private static final float[] MAX = {3.0f, 2f, 2f, 1f, 3.0f, 5.0f, 5.0f};
+    private static final float[] MIN = {0.5f, 0.5f};
+    private static final float[] MAX = {5.0f, 5.0f};
     private static SharedPreferences prefs;
-    private static final SeekBar[] bars = new SeekBar[7];
-    private static final Switch[] sw = new Switch[4]; // 0 no tire break, 1 no damage, 2 speed-loss override, 3 tires at 0%
+    private static final SeekBar[] bars = new SeekBar[2]; // 0 car weight, 1 car torque
+    private static final Switch[] sw = new Switch[4]; // 1 no damage, 3 tires at 0%
 
     // call from UnityPlayerActivity.onResume
     public static void start(final Activity a) {
@@ -90,55 +90,24 @@ public final class Menu {
         panel.addView(statusTv);
 
         sw[3] = toggle(a, panel, "Tires at 0% (slide / FiveM)", 3);
-        bars[5] = slider(a, panel, "Car weight", 5, 0.5f, 5.0f, 1.0f);
-        bars[6] = slider(a, panel, "Car torque", 6, 0.5f, 5.0f, 1.0f);
-        sw[0] = toggle(a, panel, "No tire break", 0);
+        bars[0] = slider(a, panel, "Car weight (higher = slower)", 0, 0.5f, 5.0f, 1.0f);
+        bars[1] = slider(a, panel, "Car torque (higher = more power)", 1, 0.5f, 5.0f, 1.0f);
         sw[1] = toggle(a, panel, "No body damage", 1);
-        bars[0] = slider(a, panel, "Grip", 0, 0.5f, 3.0f, 1.0f);
-        bars[4] = slider(a, panel, "Ground friction (exp.)", 4, 0.5f, 3.0f, 1.0f);
-        bars[1] = slider(a, panel, "Bounce strength", 1, 0.0f, 2.0f, 1.0f);
-        bars[2] = slider(a, panel, "Bounce rotation", 2, 0.0f, 2.0f, 1.0f);
-        sw[2] = new Switch(a);
-        sw[2].setText("Override speed loss on hit");
-        sw[2].setTextColor(Color.WHITE);
-        panel.addView(sw[2]);
-        bars[3] = slider(a, panel, "Speed loss on hit", 3, 0.0f, 1.0f, 0.0f);
-        sw[2].setChecked(prefs.getBoolean("b_speedloss_on", false));
-        sw[2].setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            public void onCheckedChanged(CompoundButton b, boolean on) {
-                prefs.edit().putBoolean("b_speedloss_on", on).apply();
-                if (b.isPressed() || armed) arm();
-            }
-        });
 
         preset.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                set(bars[0], 0.5f, 3.0f, 1.0f);
-                set(bars[4], 0.5f, 3.0f, 1.0f);
-                set(bars[1], 0.0f, 2.0f, 1.0f);
-                set(bars[2], 0.0f, 2.0f, 1.0f);
-                set(bars[3], 0.0f, 1.0f, 0.0f);
-                set(bars[5], 0.5f, 5.0f, 3.0f);
-                set(bars[6], 0.5f, 5.0f, 2.0f);
-                sw[2].setChecked(true);
+                set(bars[0], 0.5f, 5.0f, 1.0f);
+                set(bars[1], 0.5f, 5.0f, 2.0f);
                 sw[3].setChecked(true);
-                sw[0].setChecked(false);
                 sw[1].setChecked(true);
                 arm();
             }
         });
         stock.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                set(bars[0], 0.5f, 3.0f, 1.0f);
-                set(bars[4], 0.5f, 3.0f, 1.0f);
-                set(bars[1], 0.0f, 2.0f, 1.0f);
-                set(bars[2], 0.0f, 2.0f, 1.0f);
-                set(bars[3], 0.0f, 1.0f, 0.0f);
-                set(bars[5], 0.5f, 5.0f, 1.0f);
-                set(bars[6], 0.5f, 5.0f, 1.0f);
-                sw[2].setChecked(false);
+                set(bars[0], 0.5f, 5.0f, 1.0f);
+                set(bars[1], 0.5f, 5.0f, 1.0f);
                 sw[3].setChecked(false);
-                sw[0].setChecked(false);
                 sw[1].setChecked(false);
                 arm();
             }
@@ -177,19 +146,14 @@ public final class Menu {
             pushAll();
             if (!armed) { armed = true; Native.setBool(2, true); }
             int n = Integer.bitCount(Native.status());
-            if (statusTv != null) statusTv.setText("Hooks: " + n + "/11");
+            if (statusTv != null) statusTv.setText("Hooks: " + n + "/4");
         } catch (Throwable t) {
             if (statusTv != null) statusTv.setText("Native lib not loaded");
         }
     }
 
     private static void pushAll() {
-        for (int i = 0; i < 7; i++) {
-            float v = val(bars[i], MIN[i], MAX[i]);
-            if (i == 3 && !sw[2].isChecked()) v = -1.0f;
-            Native.setFloat(i, v);
-        }
-        Native.setBool(0, sw[0].isChecked());
+        for (int i = 0; i < 2; i++) Native.setFloat(i, val(bars[i], MIN[i], MAX[i]));
         Native.setBool(1, sw[1].isChecked());
         Native.setBool(3, sw[3].isChecked());
     }
