@@ -1,0 +1,29 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native lib (armeabi-v7a)
+        run: |
+          cmake -S jni -B build \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-23 -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j4
+          mkdir -p out/lib/armeabi-v7a
+          cp build/libflindphys.so out/lib/armeabi-v7a/
+      - name: Menu dex
+        run: |
+          AJAR=$(ls -d $ANDROID_HOME/platforms/android-* | sort -V | tail -1)/android.jar
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          mkdir -p cls
+          javac -source 8 -target 8 -Xlint:-options -cp "$AJAR" -d cls $(find java -name '*.java')
+          "$BT/d8" --lib "$AJAR" --min-api 23 --output out $(find cls -name '*.class')
+          ls -R out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flind-physics-mod
+          path: out
