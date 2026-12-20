@@ -1,5 +1,5 @@
-// FlindPhys v4 - FiveM-style physics for FR Legends 0.4.9 (armeabi-v7a, ARM mode)
-// Tires at 0% (slide) + car weight + car torque + optional no body damage.
+// FlindPhys v5 - FiveM-style physics for FR Legends 0.4.9 (armeabi-v7a, ARM mode)
+// Tires at 0% (slide) + car weight + car torque (works even with no grip) + optional no body damage.
 // Nothing is patched at game start: it all goes in when you first touch the menu,
 // every target's opcodes are verified first, and code pages never lose execute permission.
 #include <jni.h>
@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #include <atomic>
 #include <mutex>
 #include <sys/mman.h>
@@ -20,45 +21,92 @@ static const Sig S_TIRE_BROKEN = {0xBE5108, 0xE5900018, 0xE3500000}; // Tire.get
 static const Sig S_CAR_UPDATE  = {0xBDCC24, 0xE92D4070, 0xED2D8B02}; // DriftCarV4.Update
 static const Sig S_DROP        = {0xBA42AC, 0xE92D48F0, 0xE24DD030}; // DamagePart.Drop
 static const Sig S_DEFORM      = {0xBA3C00, 0xE92D4FF0, 0xE24DD004}; // DamagePart.ApplyDeform
-constexpr uintptr_t OFF_ENGINE    = 0x54; // DriftCarV4.engine (EngineV2*)
-constexpr uintptr_t OFF_MAXTORQUE = 0x44; // EngineV2.maxTorque (float), read directly by EngineV2.Tick
+
+// DriftCarV4 fields
+constexpr uintptr_t C_DT = 0x2C, C_DV = 0x30, C_ENGINE = 0x54, C_MOVEDIR = 0x60, C_MOVEMENT = 0xF0;
+// DriveData: throttle (float) at +0x0.  EngineV2: maxTorque at 0x44.
+// CarMovementV2: speed 0x34, velocity(Vector3) 0x38, acclFactor 0x94 (= 24/mass + curve(bhp), see setBHPAndMass)
+constexpr uintptr_t M_SPEED = 0x34, M_VEL = 0x38, M_ACCL = 0x94, E_MAXTORQUE = 0x44;
+constexpr float PUSH_K = 6.0f; // extra forward acceleration (m/s^2) per torque point above 1, at full throttle
 
 // ---- settings (set from Java) ----
 static std::atomic<float> gWeight{1.0f}, gTorque{1.0f};
 static std::atomic<bool>  gNoDamage{false}, gTire0{false};
 static std::atomic<int>   gStatus{0};
+static std::atomic<int>   gErr{0};     // InlineHook result for Update (0 = ok)
 static std::mutex gMu;
 static bool gInstalled = false;
 static uintptr_t gBase = 0;
 static bool gOkBreak = false, gOkDrop = false, gOkDeform = false;
 
-// ---- engine torque: written every frame, with the game's own value remembered as "base" ----
-struct Rec { void* eng; float base; float last; };
-static Rec gRec[16];
+// ---- debug (shown in the menu) ----
+static std::atomic<int>   gCalls{0};
+static std::atomic<float> gDbgSpd{0}, gDbgVel{0}, gDbgThr{0}, gDbgAccBase{0}, gDbgAccEff{0};
+static std::atomic<int>   gDbgMv{0};
 
-static void applyEngine(void* self) {
-    if (!self) return;
-    void* eng = *(void**)((char*)self + OFF_ENGINE);
-    if (!eng || ((uintptr_t)eng & 3)) return;
-    float* f = (float*)((char*)eng + OFF_MAXTORQUE);
+// ---- base-tracking: the game's own value is remembered, then we write base*multiplier ----
+struct Rec { void* obj; float base; float last; };
+static Rec gAcc[16], gEng[16];
+
+static float scaled(Rec* arr, void* obj, float* f, float mul, float* baseOut) {
     float cur = *f;
     Rec* r = nullptr;
-    for (auto& x : gRec) if (x.eng == eng) { r = &x; break; }
+    for (int i = 0; i < 16; i++) if (arr[i].obj == obj) { r = &arr[i]; break; }
     if (!r) {
-        for (auto& x : gRec) if (!x.eng) { r = &x; break; }
-        if (!r) return;
-        r->eng = eng; r->base = cur; r->last = cur;
+        for (int i = 0; i < 16; i++) if (!arr[i].obj) { r = &arr[i]; break; }
+        if (!r) return cur;
+        r->obj = obj; r->base = cur; r->last = cur;
     } else if (cur != r->last) {
         r->base = cur; // the game rewrote it (new car / reload) -> new base
     }
-    float want = r->base * gTorque.load() / gWeight.load(); // heavier = less acceleration
-    *f = want;
-    r->last = want;
+    float want = r->base * mul;
+    if (!isfinite(want)) return cur;
+    *f = want; r->last = want;
+    *baseOut = r->base;
+    return want;
+}
+
+static void applyDrive(void* self) {
+    if (!self) return;
+    char* c = (char*)self;
+    void* mv  = *(void**)(c + C_MOVEMENT);
+    void* eng = *(void**)(c + C_ENGINE);
+    float t = gTorque.load(), w = gWeight.load();
+    float mul = t / w; // heavier = less acceleration, more torque = more
+    gDbgMv = (mv != nullptr);
+    if (eng && !((uintptr_t)eng & 3)) { float b = 0; scaled(gEng, eng, (float*)((char*)eng + E_MAXTORQUE), mul, &b); }
+    if (!mv || ((uintptr_t)mv & 3)) return;
+    char* m = (char*)mv;
+    float base = 0;
+    float eff = scaled(gAcc, mv, (float*)(m + M_ACCL), mul, &base);
+    gDbgAccBase = base; gDbgAccEff = eff;
+
+    float* spd = (float*)(m + M_SPEED);
+    float* vel = (float*)(m + M_VEL);
+    float vlen = sqrtf(vel[0]*vel[0] + vel[1]*vel[1] + vel[2]*vel[2]);
+    void* dv = *(void**)(c + C_DV);
+    float thr = (dv && !((uintptr_t)dv & 3)) ? *(float*)dv : 0.0f;
+    gDbgSpd = *spd; gDbgVel = vlen; gDbgThr = thr;
+
+    // Direct forward push: works even when the tires give no traction at all.
+    if (t > 1.0f && thr > 0.05f && isfinite(thr)) {
+        float dt = *(float*)(c + C_DT);
+        if (!(dt > 0.0005f && dt < 0.1f)) dt = 1.0f / 60.0f;
+        float a = (t - 1.0f) * PUSH_K * (thr > 1.0f ? 1.0f : thr) / w * dt;
+        float dir[3] = {vel[0], vel[1], vel[2]};
+        float l = vlen;
+        if (!(l > 0.5f)) { const float* md = (const float*)(c + C_MOVEDIR); dir[0]=md[0]; dir[1]=md[1]; dir[2]=md[2]; l = sqrtf(dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2]); }
+        if (l > 0.0001f && isfinite(l) && isfinite(a)) {
+            vel[0] += dir[0] / l * a; vel[1] += dir[1] / l * a; vel[2] += dir[2] / l * a;
+            *spd += a;
+        }
+    }
 }
 
 static void (*o_carUpdate)(void*, void*);
 static void h_carUpdate(void* self, void* mi) {
-    applyEngine(self);
+    gCalls++;
+    applyDrive(self);
     o_carUpdate(self, mi);
 }
 
@@ -92,26 +140,34 @@ static bool writeWord(uint32_t* addr, uint32_t v) {
     return true;
 }
 
+// Trampoline memory: never writable+executable at the same time (some phones refuse that).
+alignas(4096) static uint32_t gTrampPage[1024];
+static uint32_t* allocTramp() {
+    uint32_t* p = (uint32_t*)mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p != (uint32_t*)MAP_FAILED) return p;
+    return gTrampPage; // fallback: a page inside this lib
+}
+
 // ARM-mode inline hook: first 8 bytes -> "ldr pc,[pc,#-4]; .word replace", trampoline keeps the originals.
-static bool InlineHook(const Sig& s, void* replace, void** orig) {
-    if (!verify(s)) return false;
+// returns 0 ok, 1 opcode mismatch, 3 trampoline protect failed, 4 target protect failed
+static int InlineHook(const Sig& s, void* replace, void** orig) {
+    if (!verify(s)) return 1;
     uint32_t* t = (uint32_t*)(gBase + s.rva);
-    uint32_t* tr = (uint32_t*)mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
-                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (tr == (uint32_t*)MAP_FAILED) return false;
+    uint32_t* tr = allocTramp();
     tr[0] = s.w0;
     tr[1] = s.w1;
     tr[2] = 0xE51FF004; // ldr pc, [pc, #-4]
     tr[3] = (uint32_t)(uintptr_t)t + 8;
+    if (mprotect((void*)((uintptr_t)tr & ~(uintptr_t)0xFFF), 4096, PROT_READ | PROT_EXEC) != 0) return 3;
     __builtin___clear_cache((char*)tr, (char*)(tr + 4));
     uintptr_t page = (uintptr_t)t & ~(uintptr_t)0xFFF;
-    if (mprotect((void*)page, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return false;
+    if (mprotect((void*)page, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 4;
     t[1] = (uint32_t)(uintptr_t)replace;
     t[0] = 0xE51FF004;
     mprotect((void*)page, 0x2000, PROT_READ | PROT_EXEC);
     __builtin___clear_cache((char*)t, (char*)(t + 2));
     *orig = (void*)tr;
-    return true;
+    return 0;
 }
 
 // Tires at 0%: get_tireBroken always returns true ("bx lr ; mov r0,#1"), restored when switched off.
@@ -133,13 +189,14 @@ static void install() {
     if (!gBase) { LOGI("libil2cpp.so not found"); return; }
     int m = 0;
     gOkBreak  = verify(S_TIRE_BROKEN); if (gOkBreak)  m |= 1 << 0;
-    if (InlineHook(S_CAR_UPDATE, (void*)h_carUpdate, (void**)&o_carUpdate)) m |= 1 << 1;
+    int e = InlineHook(S_CAR_UPDATE, (void*)h_carUpdate, (void**)&o_carUpdate);
+    gErr = e; if (e == 0) m |= 1 << 1;
     gOkDrop   = verify(S_DROP);        if (gOkDrop)   m |= 1 << 2;
     gOkDeform = verify(S_DEFORM);      if (gOkDeform) m |= 1 << 3;
     gStatus = m;
     gInstalled = true;
     applyPatches();
-    LOGI("installed, mask=0x%x (want 0xf)", m);
+    LOGI("installed, mask=0x%x (want 0xf), updateHookErr=%d", m, e);
 }
 
 extern "C" {
@@ -156,4 +213,11 @@ JNIEXPORT void JNICALL Java_com_flind_menu_Native_setBool(JNIEnv*, jclass, jint 
     else if (id == 2 && v) install();
 }
 JNIEXPORT jint JNICALL Java_com_flind_menu_Native_status(JNIEnv*, jclass) { return gStatus.load(); }
+JNIEXPORT jstring JNICALL Java_com_flind_menu_Native_debug(JNIEnv* env, jclass) {
+    char b[160];
+    snprintf(b, sizeof b, "err=%d calls=%d mv=%d thr=%.1f spd=%.1f vel=%.1f accl=%.2f>%.2f",
+             gErr.load(), gCalls.load(), gDbgMv.load(), gDbgThr.load(), gDbgSpd.load(), gDbgVel.load(),
+             gDbgAccBase.load(), gDbgAccEff.load());
+    return env->NewStringUTF(b);
+}
 }
