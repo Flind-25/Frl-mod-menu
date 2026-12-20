@@ -31,7 +31,7 @@ static const Sig S_CAR_UPDATE  = {0xBDCC24, 0xE92D4070, 0xED2D8B02}; // DriftCar
 static const Sig S_DROP        = {0xBA42AC, 0xE92D48F0, 0xE24DD030}; // DamagePart.Drop
 static const Sig S_DEFORM      = {0xBA3C00, 0xE92D4FF0, 0xE24DD004}; // DamagePart.ApplyDeform
 
-// DriftCarV4 fields
+// DriftCarV4 fields (C_DV = inline DriveData struct, NOT a pointer)
 constexpr uintptr_t C_DT = 0x2C, C_DV = 0x30, C_MOVEMENT = 0xF0;
 // CarMovementV2: speed 0x34, velocity (unit direction vector) 0x38, acclFactor 0x94 (read only here)
 constexpr uintptr_t M_SPEED = 0x34, M_VEL = 0x38, M_ACCL = 0x94;
@@ -48,6 +48,7 @@ static std::mutex gMu;
 static bool gInstalled = false, gHookInstalled = false;
 static uintptr_t gBase = 0;
 static bool gOkBreak = false, gOkDrop = false, gOkDeform = false;
+static uint32_t gDropW0 = 0, gDropW1 = 0;
 
 // ---- debug (shown in the menu) ----
 static std::atomic<int>   gCalls{0}, gMainTid{0};
@@ -183,9 +184,8 @@ static void h_carUpdate(void* self, void* mi) {
     if (gHookOn.load() && self) {
         char* c = (char*)self;
         void* mv = *(void**)(c + C_MOVEMENT);
-        void* dv = *(void**)(c + C_DV);
         gDbgMv = (mv != nullptr);
-        gDbgThr = (dv && !((uintptr_t)dv & 3)) ? *(float*)dv : 0.0f;
+        gDbgThr = *(float*)(c + C_DV); // DriveData is an inline struct: throttle is its first float
         if (mv && !((uintptr_t)mv & 3)) {
             char* m = (char*)mv;
             float* vel = (float*)(m + M_VEL);
@@ -287,6 +287,7 @@ static void install() {
     int m = gStatus.load();
     gOkBreak  = verify(S_TIRE_BROKEN); if (gOkBreak)  m |= 1 << 0;
     gOkDrop   = verify(S_DROP);        if (gOkDrop)   m |= 1 << 2;
+    { uint32_t* dp = (uint32_t*)(gBase + S_DROP.rva); gDropW0 = dp[0]; gDropW1 = dp[1]; }
     gOkDeform = verify(S_DEFORM);      if (gOkDeform) m |= 1 << 3;
     gStatus = m;
     gInstalled = true;
@@ -327,8 +328,9 @@ JNIEXPORT void JNICALL Java_com_flind_menu_Native_setBool(JNIEnv*, jclass, jint 
 JNIEXPORT jint JNICALL Java_com_flind_menu_Native_status(JNIEnv*, jclass) { return gStatus.load(); }
 JNIEXPORT jstring JNICALL Java_com_flind_menu_Native_debug(JNIEnv* env, jclass) {
     char b[200];
-    snprintf(b, sizeof b, "m=%x err=%d calls=%d mv=%d thr=%.1f spd=%.1f vel=%.1f accl=%.2f",
-             gStatus.load(), gErr.load(), gCalls.load(), gDbgMv.load(), gDbgThr.load(), gDbgSpd.load(), gDbgVel.load(), gDbgAcc.load());
+    snprintf(b, sizeof b, "m=%x err=%d calls=%d mv=%d thr=%.1f spd=%.1f vel=%.1f accl=%.2f drop=%x/%x",
+             gStatus.load(), gErr.load(), gCalls.load(), gDbgMv.load(), gDbgThr.load(), gDbgSpd.load(), gDbgVel.load(), gDbgAcc.load(),
+             (unsigned)gDropW0, (unsigned)gDropW1);
     return env->NewStringUTF(b);
 }
 }
