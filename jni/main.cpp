@@ -1,4 +1,4 @@
-// FlindPhys v5.1 - FiveM-style physics for FR Legends 0.4.9 (armeabi-v7a, ARM mode)
+// FlindPhys v5.2 - FiveM-style physics for FR Legends 0.4.9 (armeabi-v7a, ARM mode)
 // Tires at 0% (slide) + car weight + car torque (works even with no grip) + optional no body damage.
 // Nothing is patched at game start: it all goes in when you first touch the menu,
 // every target's opcodes are verified first, and code pages never lose execute permission.
@@ -11,6 +11,11 @@
 #include <atomic>
 #include <mutex>
 #include <sys/mman.h>
+#include <signal.h>
+#include <ucontext.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <time.h>
 
 #define TAG "FlindPhys"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -44,6 +49,74 @@ static std::atomic<int>   gCalls{0};
 static std::atomic<float> gDbgSpd{0}, gDbgVel{0}, gDbgThr{0}, gDbgAccBase{0}, gDbgAccEff{0};
 static std::atomic<int>   gDbgMv{0};
 
+// ---- crash recorder: writes where the game died to <app data dir>/flindphys_crash.txt (menu shows it) ----
+static char gCrashPath[256];
+static struct sigaction gOld[32];
+
+static void describe(uintptr_t a, char* out, size_t n) {
+    snprintf(out, n, "%08lx", (unsigned long)a);
+    FILE* f = fopen("/proc/self/maps", "r");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        unsigned long s0, e0, off;
+        if (sscanf(line, "%lx-%lx %*4s %lx", &s0, &e0, &off) != 3) continue;
+        if (a >= s0 && a < e0) {
+            const char* name = strrchr(line, '/');
+            char nm[64] = "?";
+            if (name) { name++; size_t k = 0; while (name[k] && name[k] != '\n' && k < 63) { nm[k] = name[k]; k++; } nm[k] = 0; }
+            snprintf(out, n, "%s+0x%lx", nm, (unsigned long)(a - s0 + off));
+            break;
+        }
+    }
+    fclose(f);
+}
+
+static void crashHandler(int sig, siginfo_t* si, void* ctx) {
+    ucontext_t* uc = (ucontext_t*)ctx;
+    int fd = open(gCrashPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        char pc[96], lr[96], b[600];
+        describe((uintptr_t)uc->uc_mcontext.arm_pc, pc, sizeof pc);
+        describe((uintptr_t)uc->uc_mcontext.arm_lr, lr, sizeof lr);
+        snprintf(b, sizeof b, "sig=%d addr=%p\npc=%s\nlr=%s\nr0=%lx r1=%lx r2=%lx r3=%lx\nr4=%lx r5=%lx r6=%lx r7=%lx\ncalls=%d spd=%.1f thr=%.1f",
+                 sig, si ? si->si_addr : nullptr, pc, lr,
+                 (unsigned long)uc->uc_mcontext.arm_r0, (unsigned long)uc->uc_mcontext.arm_r1,
+                 (unsigned long)uc->uc_mcontext.arm_r2, (unsigned long)uc->uc_mcontext.arm_r3,
+                 (unsigned long)uc->uc_mcontext.arm_r4, (unsigned long)uc->uc_mcontext.arm_r5,
+                 (unsigned long)uc->uc_mcontext.arm_r6, (unsigned long)uc->uc_mcontext.arm_r7,
+                 gCalls.load(), gDbgSpd.load(), gDbgThr.load());
+        write(fd, b, strlen(b));
+        close(fd);
+    }
+    struct sigaction* o = &gOld[sig];
+    if ((o->sa_flags & SA_SIGINFO) && o->sa_sigaction) { o->sa_sigaction(sig, si, ctx); return; }
+    if (o->sa_handler && o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) { o->sa_handler(sig); return; }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void installCrashRecorder() {
+    if (!gCrashPath[0]) {
+        char pkg[128] = {0};
+        FILE* f = fopen("/proc/self/cmdline", "r");
+        if (f) { size_t n = fread(pkg, 1, sizeof pkg - 1, f); pkg[n] = 0; fclose(f); }
+        if (!pkg[0]) return;
+        snprintf(gCrashPath, sizeof gCrashPath, "/data/data/%s/flindphys_crash.txt", pkg);
+    }
+    const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE};
+    for (int sg : sigs) {
+        struct sigaction cur;
+        if (sigaction(sg, nullptr, &cur) == 0 && (cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == crashHandler) continue;
+        struct sigaction na;
+        memset(&na, 0, sizeof na);
+        na.sa_sigaction = crashHandler;
+        na.sa_flags = SA_SIGINFO;
+        sigemptyset(&na.sa_mask);
+        sigaction(sg, &na, &gOld[sg]);
+    }
+}
+
 // ---- base-tracking: the game's own value is remembered, then we write base*multiplier ----
 struct Rec { void* obj; float base; float last; };
 static Rec gAcc[16], gEng[16];
@@ -74,7 +147,7 @@ static void applyDrive(void* self) {
     float t = gTorque.load(), w = gWeight.load();
     float mul = t / w; // heavier = less acceleration, more torque = more
     gDbgMv = (mv != nullptr);
-    if (eng && !((uintptr_t)eng & 3)) { float b = 0; scaled(gEng, eng, (float*)((char*)eng + E_MAXTORQUE), mul, &b); }
+    (void)eng; // engine.maxTorque scaling removed: not verified, acclFactor below is the real knob
     if (!mv || ((uintptr_t)mv & 3)) return;
     char* m = (char*)mv;
     float base = 0;
@@ -188,6 +261,7 @@ static void applyPatches() {
 static void install() {
     std::lock_guard<std::mutex> lk(gMu);
     if (gInstalled) return;
+    installCrashRecorder(); // re-assert in case the game replaced our handler
     gBase = findBase("libil2cpp.so");
     if (!gBase) { LOGI("libil2cpp.so not found"); return; }
     int m = 0;
@@ -203,7 +277,7 @@ static void install() {
 }
 
 extern "C" {
-JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) { return JNI_VERSION_1_6; }
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) { installCrashRecorder(); return JNI_VERSION_1_6; }
 // float ids: 0 car weight, 1 car torque
 JNIEXPORT void JNICALL Java_com_flind_menu_Native_setFloat(JNIEnv*, jclass, jint id, jfloat v) {
     if (id == 0 && v > 0.01f) gWeight = v;
