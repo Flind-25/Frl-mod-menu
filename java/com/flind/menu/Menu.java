@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -67,7 +69,7 @@ public final class Menu {
         pb.setStroke(dp(a, 1), 0xFF7AA2F7);
         scroll.setBackground(pb);
         scroll.addView(panel);
-        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(dp(a, 280), dp(a, 300));
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(dp(a, 300), dp(a, 300));
         plp.gravity = Gravity.TOP | Gravity.START;
         plp.leftMargin = dp(a, 58);
         plp.topMargin = dp(a, 40);
@@ -86,8 +88,15 @@ public final class Menu {
         stock.setText("Stock (all off)");
         stock.setAllCaps(false);
         panel.addView(stock);
-        statusTv = label(a, "Hooks: not applied yet", 12);
+        statusTv = label(a, "Hooks: not applied yet", 11);
         panel.addView(statusTv);
+        final Handler h = new Handler(Looper.getMainLooper());
+        h.postDelayed(new Runnable() {
+            public void run() {
+                if (armed && scroll.getVisibility() == View.VISIBLE) refreshStatus();
+                h.postDelayed(this, 700);
+            }
+        }, 700);
 
         sw[3] = toggle(a, panel, "Tires at 0% (slide / FiveM)", 3);
         bars[0] = slider(a, panel, "Car weight (higher = slower)", 0, 0.5f, 5.0f, 1.0f);
@@ -145,10 +154,18 @@ public final class Menu {
         try {
             pushAll();
             if (!armed) { armed = true; Native.setBool(2, true); }
-            int n = Integer.bitCount(Native.status());
-            if (statusTv != null) statusTv.setText("Hooks: " + n + "/4");
+            refreshStatus();
         } catch (Throwable t) {
             if (statusTv != null) statusTv.setText("Native lib not loaded");
+        }
+    }
+
+    private static void refreshStatus() {
+        if (statusTv == null) return;
+        try {
+            statusTv.setText("Hooks: " + Integer.bitCount(Native.status()) + "/4  " + Native.debug());
+        } catch (Throwable t) {
+            statusTv.setText("Native lib not loaded");
         }
     }
 
