@@ -23,11 +23,11 @@ public final class Menu {
 
     private static boolean started, armed;
     private static TextView statusTv;
-    private static final float[] MIN = {0.5f, 0f, 0f, 0f, 0.5f};
-    private static final float[] MAX = {3.0f, 2f, 2f, 1f, 3.0f};
+    private static final float[] MIN = {0.5f, 0f, 0f, 0f, 0.5f, 0.5f, 0.5f};
+    private static final float[] MAX = {3.0f, 2f, 2f, 1f, 3.0f, 5.0f, 5.0f};
     private static SharedPreferences prefs;
-    private static final SeekBar[] bars = new SeekBar[5];
-    private static final Switch[] sw = new Switch[3]; // 0 no tire break, 1 no damage, 2 speed-loss override
+    private static final SeekBar[] bars = new SeekBar[7];
+    private static final Switch[] sw = new Switch[4]; // 0 no tire break, 1 no damage, 2 speed-loss override, 3 tires at 0%
 
     // call from UnityPlayerActivity.onResume
     public static void start(final Activity a) {
@@ -89,6 +89,9 @@ public final class Menu {
         statusTv = label(a, "Hooks: not applied yet", 12);
         panel.addView(statusTv);
 
+        sw[3] = toggle(a, panel, "Tires at 0% (slide / FiveM)", 3);
+        bars[5] = slider(a, panel, "Car weight", 5, 0.5f, 5.0f, 1.0f);
+        bars[6] = slider(a, panel, "Car torque", 6, 0.5f, 5.0f, 1.0f);
         sw[0] = toggle(a, panel, "No tire break", 0);
         sw[1] = toggle(a, panel, "No body damage", 1);
         bars[0] = slider(a, panel, "Grip", 0, 0.5f, 3.0f, 1.0f);
@@ -110,13 +113,16 @@ public final class Menu {
 
         preset.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                set(bars[0], 0.5f, 3.0f, 1.6f);
-                set(bars[4], 0.5f, 3.0f, 1.3f);
-                set(bars[1], 0.0f, 2.0f, 0.25f);
-                set(bars[2], 0.0f, 2.0f, 0.25f);
+                set(bars[0], 0.5f, 3.0f, 1.0f);
+                set(bars[4], 0.5f, 3.0f, 1.0f);
+                set(bars[1], 0.0f, 2.0f, 1.0f);
+                set(bars[2], 0.0f, 2.0f, 1.0f);
                 set(bars[3], 0.0f, 1.0f, 0.0f);
+                set(bars[5], 0.5f, 5.0f, 3.0f);
+                set(bars[6], 0.5f, 5.0f, 2.0f);
                 sw[2].setChecked(true);
-                sw[0].setChecked(true);
+                sw[3].setChecked(true);
+                sw[0].setChecked(false);
                 sw[1].setChecked(true);
                 arm();
             }
@@ -128,7 +134,10 @@ public final class Menu {
                 set(bars[1], 0.0f, 2.0f, 1.0f);
                 set(bars[2], 0.0f, 2.0f, 1.0f);
                 set(bars[3], 0.0f, 1.0f, 0.0f);
+                set(bars[5], 0.5f, 5.0f, 1.0f);
+                set(bars[6], 0.5f, 5.0f, 1.0f);
                 sw[2].setChecked(false);
+                sw[3].setChecked(false);
                 sw[0].setChecked(false);
                 sw[1].setChecked(false);
                 arm();
@@ -168,20 +177,21 @@ public final class Menu {
             pushAll();
             if (!armed) { armed = true; Native.setBool(2, true); }
             int n = Integer.bitCount(Native.status());
-            if (statusTv != null) statusTv.setText("Hooks: " + n + "/9");
+            if (statusTv != null) statusTv.setText("Hooks: " + n + "/11");
         } catch (Throwable t) {
             if (statusTv != null) statusTv.setText("Native lib not loaded");
         }
     }
 
     private static void pushAll() {
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 7; i++) {
             float v = val(bars[i], MIN[i], MAX[i]);
             if (i == 3 && !sw[2].isChecked()) v = -1.0f;
             Native.setFloat(i, v);
         }
         Native.setBool(0, sw[0].isChecked());
         Native.setBool(1, sw[1].isChecked());
+        Native.setBool(3, sw[3].isChecked());
     }
 
     private static float val(SeekBar b, float min, float max) { return min + (max - min) * b.getProgress() / 1000f; }
