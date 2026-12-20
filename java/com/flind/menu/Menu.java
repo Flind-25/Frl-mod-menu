@@ -21,7 +21,10 @@ import android.widget.TextView;
 public final class Menu {
     static { try { System.loadLibrary("flindphys"); } catch (Throwable t) { t.printStackTrace(); } }
 
-    private static boolean started;
+    private static boolean started, armed;
+    private static TextView statusTv;
+    private static final float[] MIN = {0.5f, 0f, 0f, 0f, 0.5f};
+    private static final float[] MAX = {3.0f, 2f, 2f, 1f, 3.0f};
     private static SharedPreferences prefs;
     private static final SeekBar[] bars = new SeekBar[5];
     private static final Switch[] sw = new Switch[3]; // 0 no tire break, 1 no damage, 2 speed-loss override
@@ -30,7 +33,7 @@ public final class Menu {
     public static void start(final Activity a) {
         if (started) return;
         started = true;
-        a.getWindow().getDecorView().post(new Runnable() { public void run() { build(a); } });
+        a.getWindow().getDecorView().post(new Runnable() { public void run() { try { build(a); } catch (Throwable t) { t.printStackTrace(); } } });
     }
 
     private static int dp(Activity a, int v) { return (int) (v * a.getResources().getDisplayMetrics().density + 0.5f); }
@@ -79,6 +82,12 @@ public final class Menu {
         preset.setText("FiveM preset");
         preset.setAllCaps(false);
         panel.addView(preset);
+        Button stock = new Button(a);
+        stock.setText("Stock (all off)");
+        stock.setAllCaps(false);
+        panel.addView(stock);
+        statusTv = label(a, "Hooks: not applied yet", 12);
+        panel.addView(statusTv);
 
         sw[0] = toggle(a, panel, "No tire break", 0);
         sw[1] = toggle(a, panel, "No body damage", 1);
@@ -95,10 +104,9 @@ public final class Menu {
         sw[2].setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton b, boolean on) {
                 prefs.edit().putBoolean("b_speedloss_on", on).apply();
-                pushSpeedLoss();
+                if (b.isPressed() || armed) arm();
             }
         });
-        pushSpeedLoss();
 
         preset.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -110,6 +118,20 @@ public final class Menu {
                 sw[2].setChecked(true);
                 sw[0].setChecked(true);
                 sw[1].setChecked(true);
+                arm();
+            }
+        });
+        stock.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                set(bars[0], 0.5f, 3.0f, 1.0f);
+                set(bars[4], 0.5f, 3.0f, 1.0f);
+                set(bars[1], 0.0f, 2.0f, 1.0f);
+                set(bars[2], 0.0f, 2.0f, 1.0f);
+                set(bars[3], 0.0f, 1.0f, 0.0f);
+                sw[2].setChecked(false);
+                sw[0].setChecked(false);
+                sw[1].setChecked(false);
+                arm();
             }
         });
 
@@ -140,9 +162,26 @@ public final class Menu {
         a.addContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    private static void pushSpeedLoss() {
-        if (sw[2] == null || bars[3] == null) return;
-        Native.setFloat(3, sw[2].isChecked() ? val(bars[3], 0.0f, 1.0f) : -1.0f);
+    // Nothing touches the game until the first real interaction with the menu.
+    private static void arm() {
+        try {
+            pushAll();
+            if (!armed) { armed = true; Native.setBool(2, true); }
+            int n = Integer.bitCount(Native.status());
+            if (statusTv != null) statusTv.setText("Hooks: " + n + "/9");
+        } catch (Throwable t) {
+            if (statusTv != null) statusTv.setText("Native lib not loaded");
+        }
+    }
+
+    private static void pushAll() {
+        for (int i = 0; i < 5; i++) {
+            float v = val(bars[i], MIN[i], MAX[i]);
+            if (i == 3 && !sw[2].isChecked()) v = -1.0f;
+            Native.setFloat(i, v);
+        }
+        Native.setBool(0, sw[0].isChecked());
+        Native.setBool(1, sw[1].isChecked());
     }
 
     private static float val(SeekBar b, float min, float max) { return min + (max - min) * b.getProgress() / 1000f; }
@@ -161,11 +200,10 @@ public final class Menu {
         s.setText(name);
         s.setTextColor(Color.WHITE);
         s.setChecked(prefs.getBoolean("b" + id, false));
-        Native.setBool(id, s.isChecked());
         s.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton b, boolean on) {
                 prefs.edit().putBoolean("b" + id, on).apply();
-                Native.setBool(id, on);
+                if (b.isPressed() || armed) arm();
             }
         });
         p.addView(s);
@@ -182,13 +220,12 @@ public final class Menu {
         float saved = prefs.getFloat(key, def);
         sb.setProgress(Math.round((saved - min) / (max - min) * 1000f));
         tv.setText(name + ": " + String.format("%.2f", saved));
-        if (id != 3) Native.setFloat(id, saved);
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int prog, boolean user) {
                 float v = min + (max - min) * prog / 1000f;
                 tv.setText(name + ": " + String.format("%.2f", v));
                 prefs.edit().putFloat(key, v).apply();
-                if (id == 3) pushSpeedLoss(); else Native.setFloat(id, v);
+                if (user || armed) arm();
             }
             public void onStartTrackingTouch(SeekBar s) {}
             public void onStopTrackingTouch(SeekBar s) {}
