@@ -7,8 +7,6 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
-import java.io.File;
-import java.io.FileInputStream;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -90,12 +88,6 @@ public final class Menu {
         stock.setText("Stock (all off)");
         stock.setAllCaps(false);
         panel.addView(stock);
-        String crash = readCrash(a);
-        if (crash != null) {
-            TextView ct = label(a, "LAST CRASH/HANG (send me a screenshot):\n" + crash, 10);
-            ct.setTextColor(0xFFFF8080);
-            panel.addView(ct);
-        }
         statusTv = label(a, "Hooks: not applied yet", 11);
         panel.addView(statusTv);
         final Handler h = new Handler(Looper.getMainLooper());
@@ -168,20 +160,6 @@ public final class Menu {
             refreshStatus();
         } catch (Throwable t) {
             if (statusTv != null) statusTv.setText("Native lib not loaded");
-        }
-    }
-
-    private static String readCrash(Activity a) {
-        try {
-            File f = new File(a.getApplicationInfo().dataDir, "flindphys_crash.txt");
-            if (!f.exists() || f.length() == 0) return null;
-            byte[] buf = new byte[(int) Math.min(f.length(), 700)];
-            FileInputStream in = new FileInputStream(f);
-            int n = in.read(buf);
-            in.close();
-            return n > 0 ? new String(buf, 0, n) : null;
-        } catch (Throwable t) {
-            return null;
         }
     }
 
