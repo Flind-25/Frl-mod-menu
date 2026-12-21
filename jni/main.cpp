@@ -30,6 +30,8 @@ static const Sig S_TIRE_BROKEN = {0xBE5108, 0xE5900018, 0xE3500000}; // Tire.get
 static const Sig S_CAR_UPDATE  = {0xBDCC24, 0xE92D4070, 0xED2D8B02}; // DriftCarV4.Update
 static const Sig S_DROP        = {0xBA42AC, 0xE92D48F0, 0xE24DD030}; // DamagePart.Drop
 static const Sig S_DEFORM      = {0xBA3C00, 0xE92D4FF0, 0xE24DD004}; // DamagePart.ApplyDeform
+static const Sig S_CHECKDROP   = {0xBA5854, 0xE92D47F0, 0xED2D8B0E}; // DamagePart.CheckDrop (void)
+static const Sig S_NEEDDROP    = {0xBA4B74, 0xE92D4830, 0xE59F50A0}; // DamagePart.get_NeedDrop (bool)
 
 // DriftCarV4 fields (C_DV = inline DriveData struct, NOT a pointer)
 constexpr uintptr_t C_DT = 0x2C, C_DV = 0x30, C_MOVEMENT = 0xF0;
@@ -47,7 +49,7 @@ static std::atomic<int>   gErr{-1};     // Update hook install result (-1 = not 
 static std::mutex gMu;
 static bool gInstalled = false, gHookInstalled = false;
 static uintptr_t gBase = 0;
-static bool gOkBreak = false, gOkDrop = false, gOkDeform = false;
+static bool gOkBreak = false, gOkDrop = false, gOkDeform = false, gOkCheck = false, gOkNeed = false;
 static uint32_t gDropW0 = 0, gDropW1 = 0;
 
 // ---- debug (shown in the menu) ----
@@ -274,6 +276,12 @@ static void applyPatches() {
     if (wantDmg != gAppliedDmg) {
         if (gOkDrop)   writeWord((uint32_t*)(gBase + S_DROP.rva),   wantDmg ? 0xE12FFF1E : S_DROP.w0);   // bx lr
         if (gOkDeform) writeWord((uint32_t*)(gBase + S_DEFORM.rva), wantDmg ? 0xE12FFF1E : S_DEFORM.w0); // bx lr
+        if (gOkCheck)  writeWord((uint32_t*)(gBase + S_CHECKDROP.rva), wantDmg ? 0xE12FFF1E : S_CHECKDROP.w0); // bx lr (void)
+        if (gOkNeed) { // bool getter -> "mov r0,#0 ; bx lr"
+            uint32_t* t = (uint32_t*)(gBase + S_NEEDDROP.rva);
+            if (wantDmg) { writeWord(t + 1, 0xE12FFF1E); writeWord(t, 0xE3A00000); }
+            else         { writeWord(t, S_NEEDDROP.w0); writeWord(t + 1, S_NEEDDROP.w1); }
+        }
         gAppliedDmg = wantDmg;
     }
 }
@@ -289,6 +297,8 @@ static void install() {
     gOkDrop   = verify(S_DROP);        if (gOkDrop)   m |= 1 << 2;
     { uint32_t* dp = (uint32_t*)(gBase + S_DROP.rva); gDropW0 = dp[0]; gDropW1 = dp[1]; }
     gOkDeform = verify(S_DEFORM);      if (gOkDeform) m |= 1 << 3;
+    gOkCheck  = verify(S_CHECKDROP);   if (gOkCheck)  m |= 1 << 4;
+    gOkNeed   = verify(S_NEEDDROP);    if (gOkNeed)   m |= 1 << 5;
     gStatus = m;
     gInstalled = true;
     applyPatches();
