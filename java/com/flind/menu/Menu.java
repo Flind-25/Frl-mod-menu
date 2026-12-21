@@ -29,7 +29,7 @@ public final class Menu {
     private static final float[] MAX = {5.0f, 5.0f};
     private static SharedPreferences prefs;
     private static final SeekBar[] bars = new SeekBar[2]; // 0 car weight, 1 car torque
-    private static final Switch[] sw = new Switch[6]; // 1 no damage, 3 tires at 0%, 4 car hook, 5 apply torque/weight
+    private static final Switch[] sw = new Switch[7]; // 1 no damage, 3 tires at 0%, 5 torque/weight, 6 MAX GRIP
 
     // call from UnityPlayerActivity.onResume
     public static void start(final Activity a) {
@@ -99,6 +99,7 @@ public final class Menu {
         }, 700);
 
         sw[3] = toggle(a, panel, "Tires at 0% (slide / FiveM)", 3);
+        sw[6] = toggle(a, panel, "MAX GRIP (no drifting)", 6);
         sw[5] = toggle(a, panel, "Torque / weight (turns on car hook)", 5);
         bars[0] = slider(a, panel, "Car weight (higher = slower)", 0, 0.5f, 5.0f, 1.0f);
         bars[1] = slider(a, panel, "Car torque (higher = more power)", 1, 0.5f, 5.0f, 1.0f);
@@ -108,6 +109,7 @@ public final class Menu {
             public void onClick(View v) {
                 set(bars[0], 0.5f, 5.0f, 1.0f);
                 set(bars[1], 0.5f, 5.0f, 2.0f);
+                sw[6].setChecked(false);
                 sw[3].setChecked(true);
                 sw[1].setChecked(true);
                 sw[5].setChecked(true);
@@ -119,6 +121,7 @@ public final class Menu {
                 set(bars[0], 0.5f, 5.0f, 1.0f);
                 set(bars[1], 0.5f, 5.0f, 1.0f);
                 sw[3].setChecked(false);
+                sw[6].setChecked(false);
                 sw[1].setChecked(false);
                 sw[5].setChecked(false);
                 arm();
@@ -176,6 +179,7 @@ public final class Menu {
         for (int i = 0; i < 2; i++) Native.setFloat(i, val(bars[i], MIN[i], MAX[i]));
         Native.setBool(1, sw[1].isChecked());
         Native.setBool(3, sw[3].isChecked());
+        Native.setBool(6, sw[6].isChecked());
         Native.setBool(4, sw[5].isChecked()); // the car hook follows the torque/weight switch
         Native.setBool(5, sw[5].isChecked());
     }
@@ -199,6 +203,10 @@ public final class Menu {
         s.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton b, boolean on) {
                 prefs.edit().putBoolean("b" + id, on).apply();
+                if (on && b.isPressed()) { // sliding (0% tires) and MAX GRIP contradict each other
+                    if (id == 6 && sw[3] != null) sw[3].setChecked(false);
+                    if (id == 3 && sw[6] != null) sw[6].setChecked(false);
+                }
                 if (b.isPressed() || armed) arm();
             }
         });
