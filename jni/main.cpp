@@ -32,6 +32,7 @@ static const Sig S_DROP        = {0xBA42AC, 0xE92D48F0, 0xE24DD030}; // DamagePa
 static const Sig S_DEFORM      = {0xBA3C00, 0xE92D4FF0, 0xE24DD004}; // DamagePart.ApplyDeform
 static const Sig S_CHECKDROP   = {0xBA5854, 0xE92D47F0, 0xED2D8B0E}; // DamagePart.CheckDrop (void)
 static const Sig S_NEEDDROP    = {0xBA4B74, 0xE92D4830, 0xE59F50A0}; // DamagePart.get_NeedDrop (bool)
+static const Sig S_STARTDRIFT  = {0xB94B78, 0xE92D4830, 0xED2D8B04}; // CarMovementV2.startDrift (void) - the only way into drift mode
 
 // DriftCarV4 fields (C_DV = inline DriveData struct, NOT a pointer)
 constexpr uintptr_t C_DT = 0x2C, C_DV = 0x30, C_MOVEMENT = 0xF0;
@@ -43,13 +44,13 @@ constexpr float SPEED_CAP = 400.0f;
 
 // ---- settings (set from Java) ----
 static std::atomic<float> gWeight{1.0f}, gTorque{1.0f};
-static std::atomic<bool>  gNoDamage{false}, gTire0{false}, gHookOn{false}, gApply{false};
+static std::atomic<bool>  gNoDamage{false}, gTire0{false}, gHookOn{false}, gApply{false}, gMaxGrip{false};
 static std::atomic<int>   gStatus{0};
 static std::atomic<int>   gErr{-1};     // Update hook install result (-1 = not tried, 0 = ok)
 static std::mutex gMu;
 static bool gInstalled = false, gHookInstalled = false;
 static uintptr_t gBase = 0;
-static bool gOkBreak = false, gOkDrop = false, gOkDeform = false, gOkCheck = false, gOkNeed = false;
+static bool gOkBreak = false, gOkDrop = false, gOkDeform = false, gOkCheck = false, gOkNeed = false, gOkStart = false;
 static uint32_t gDropW0 = 0, gDropW1 = 0;
 
 // ---- debug (shown in the menu) ----
@@ -263,7 +264,7 @@ static int InlineHook(const Sig& s, void* replace, void** orig) {
 
 // Tires at 0%: get_tireBroken always returns true ("bx lr ; mov r0,#1"), restored when switched off.
 // Only touches memory when a switch actually changed.
-static int gAppliedTire = 0, gAppliedDmg = 0;
+static int gAppliedTire = 0, gAppliedDmg = 0, gAppliedGrip = 0;
 static void applyPatches() {
     if (!gInstalled) return;
     int wantTire = gTire0.load() ? 1 : 0, wantDmg = gNoDamage.load() ? 1 : 0;
@@ -272,6 +273,12 @@ static void applyPatches() {
         if (wantTire) { writeWord(t + 1, 0xE12FFF1E); writeWord(t, 0xE3A00001); }
         else          { writeWord(t, S_TIRE_BROKEN.w0); writeWord(t + 1, S_TIRE_BROKEN.w1); }
         gAppliedTire = wantTire;
+    }
+    int wantGrip = gMaxGrip.load() ? 1 : 0;
+    if (gOkStart && wantGrip != gAppliedGrip) {
+        // MAX GRIP: startDrift returns immediately, so the car never enters drift mode (single atomic word)
+        writeWord((uint32_t*)(gBase + S_STARTDRIFT.rva), wantGrip ? 0xE12FFF1E : S_STARTDRIFT.w0);
+        gAppliedGrip = wantGrip;
     }
     if (wantDmg != gAppliedDmg) {
         if (gOkDrop)   writeWord((uint32_t*)(gBase + S_DROP.rva),   wantDmg ? 0xE12FFF1E : S_DROP.w0);   // bx lr
@@ -299,6 +306,7 @@ static void install() {
     gOkDeform = verify(S_DEFORM);      if (gOkDeform) m |= 1 << 3;
     gOkCheck  = verify(S_CHECKDROP);   if (gOkCheck)  m |= 1 << 4;
     gOkNeed   = verify(S_NEEDDROP);    if (gOkNeed)   m |= 1 << 5;
+    gOkStart  = verify(S_STARTDRIFT);  if (gOkStart)  m |= 1 << 6;
     gStatus = m;
     gInstalled = true;
     applyPatches();
@@ -327,13 +335,14 @@ JNIEXPORT void JNICALL Java_com_flind_menu_Native_setFloat(JNIEnv*, jclass, jint
     if (id == 0 && v > 0.01f) gWeight = v;
     else if (id == 1 && v > 0.01f) gTorque = v;
 }
-// bool ids: 1 no body damage, 2 = install patches now, 3 tires at 0%, 4 car hook on/off, 5 apply torque/weight
+// bool ids: 1 no body damage, 2 = install patches now, 3 tires at 0%, 4 car hook on/off, 5 apply torque/weight, 6 MAX GRIP (no drifting)
 JNIEXPORT void JNICALL Java_com_flind_menu_Native_setBool(JNIEnv*, jclass, jint id, jboolean v) {
     if (id == 1)      { gNoDamage = (v != 0); std::lock_guard<std::mutex> lk(gMu); applyPatches(); }
     else if (id == 3) { gTire0 = (v != 0);    std::lock_guard<std::mutex> lk(gMu); applyPatches(); }
     else if (id == 2 && v) install();
     else if (id == 4) { gHookOn = (v != 0); if (v) { install(); installHook(); } }
     else if (id == 5) { gApply = (v != 0); }
+    else if (id == 6) { gMaxGrip = (v != 0);  std::lock_guard<std::mutex> lk(gMu); applyPatches(); }
 }
 JNIEXPORT jint JNICALL Java_com_flind_menu_Native_status(JNIEnv*, jclass) { return gStatus.load(); }
 JNIEXPORT jstring JNICALL Java_com_flind_menu_Native_debug(JNIEnv* env, jclass) {
