@@ -29,7 +29,7 @@ public final class Menu {
     private static final float[] MAX = {5.0f, 5.0f};
     private static SharedPreferences prefs;
     private static final SeekBar[] bars = new SeekBar[2]; // 0 car weight, 1 car torque
-    private static final Switch[] sw = new Switch[8]; // 1 no damage, 3 tires at 0%, 5 torque/weight, 6 MAX GRIP, 7 0% brake
+    private static final Switch[] sw = new Switch[9]; // 1 no damage, 3 tires at 0%, 5 torque/weight, 6 MAX GRIP, 7 0% brake, 8 fixed physics
 
     // call from UnityPlayerActivity.onResume
     public static void start(final Activity a) {
@@ -101,6 +101,10 @@ public final class Menu {
         sw[3] = toggle(a, panel, "Tires at 0% (slide / FiveM)", 3);
         sw[6] = toggle(a, panel, "MAX GRIP (no drifting)", 6);
         sw[7] = toggle(a, panel, "0% brake (brakes work with 0% tires)", 7);
+        sw[8] = toggle(a, panel, "Fixed physics", 8);
+        TextView fixedDesc = label(a, "Off = classic FiveM feel: torque keeps pushing the way the car was travelling. On = torque pushes toward where the car faces (after a spin it slows, then drives the way you face).", 10);
+        fixedDesc.setTextColor(0xFFAAAAAA);
+        panel.addView(fixedDesc);
         sw[5] = toggle(a, panel, "Torque / weight (turns on car hook)", 5);
         bars[0] = slider(a, panel, "Car weight (higher = slower)", 0, 0.5f, 5.0f, 1.0f);
         bars[1] = slider(a, panel, "Car torque (higher = more power)", 1, 0.5f, 5.0f, 1.0f);
@@ -124,6 +128,7 @@ public final class Menu {
                 sw[3].setChecked(false);
                 sw[6].setChecked(false);
                 sw[7].setChecked(false);
+                sw[8].setChecked(false);
                 sw[1].setChecked(false);
                 sw[5].setChecked(false);
                 arm();
@@ -183,6 +188,7 @@ public final class Menu {
         Native.setBool(3, sw[3].isChecked());
         Native.setBool(6, sw[6].isChecked());
         Native.setBool(7, sw[7].isChecked());
+        Native.setBool(8, sw[8].isChecked());
         Native.setBool(4, sw[5].isChecked() || sw[7].isChecked()); // the car hook follows torque/weight and 0% brake
         Native.setBool(5, sw[5].isChecked());
     }
