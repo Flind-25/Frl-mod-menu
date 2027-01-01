@@ -33,18 +33,22 @@ static const Sig S_DEFORM      = {0xBA3C00, 0xE92D4FF0, 0xE24DD004}; // DamagePa
 static const Sig S_CHECKDROP   = {0xBA5854, 0xE92D47F0, 0xED2D8B0E}; // DamagePart.CheckDrop (void)
 static const Sig S_NEEDDROP    = {0xBA4B74, 0xE92D4830, 0xE59F50A0}; // DamagePart.get_NeedDrop (bool)
 static const Sig S_STARTDRIFT  = {0xB94B78, 0xE92D4830, 0xED2D8B04}; // CarMovementV2.startDrift (void) - the only way into drift mode
+static const Sig S_GETFORWARD  = {0x2330CD4, 0xE92D4BF0, 0xE24DD038}; // UnityEngine.Transform.get_forward (Vector3, returned via pointer)
 
 // DriftCarV4 fields (C_DV = inline DriveData struct, NOT a pointer)
 constexpr uintptr_t C_DT = 0x2C, C_DV = 0x30, C_MOVEMENT = 0xF0;
 // CarMovementV2: speed 0x34, velocity (unit direction vector) 0x38, acclFactor 0x94 (read only here)
-constexpr uintptr_t M_SPEED = 0x34, M_VEL = 0x38, M_ACCL = 0x94;
+constexpr uintptr_t M_SPEED = 0x34, M_VEL = 0x38, M_ACCL = 0x94, M_TRANSFORM = 0x2C;
+// DriveData (inline at C_DV): throttle +0, brake +4, gear +0x10
+constexpr uintptr_t D_BRAKE = 0x4, D_GEAR = 0x10;
+constexpr float BRAKE_RATE = 2.5f; // speed lost per second at full brake (fraction)
 constexpr float PUSH_K = 6.0f;   // extra forward acceleration per torque point above 1, at full throttle
 constexpr float DRAG_K = 0.5f;   // slowdown per second per weight point above 1
 constexpr float SPEED_CAP = 400.0f;
 
 // ---- settings (set from Java) ----
 static std::atomic<float> gWeight{1.0f}, gTorque{1.0f};
-static std::atomic<bool>  gNoDamage{false}, gTire0{false}, gHookOn{false}, gApply{false}, gMaxGrip{false};
+static std::atomic<bool>  gNoDamage{false}, gTire0{false}, gHookOn{false}, gApply{false}, gMaxGrip{false}, gBrake{false};
 static std::atomic<int>   gStatus{0};
 static std::atomic<int>   gErr{-1};     // Update hook install result (-1 = not tried, 0 = ok)
 static std::mutex gMu;
@@ -164,19 +168,66 @@ static void* watchdog(void*) {
 }
 
 // ---- car hook ----
+typedef void (*GetFwdFn)(float* ret, void* transform, void* mi);
+static GetFwdFn gGetFwd = nullptr; // Transform.get_forward, set when its opcodes match
+
+// facing direction of the car on the ground plane (unit vector), from the car's own Transform
+static bool headingOf(char* m, float* hx, float* hz) {
+    if (!gGetFwd) return false;
+    void* tr = *(void**)(m + M_TRANSFORM);
+    if (!tr || ((uintptr_t)tr & 3)) return false;
+    float f[3] = {0, 0, 0};
+    gGetFwd(f, tr, nullptr);
+    if (!isfinite(f[0]) || !isfinite(f[2])) return false;
+    float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
+    if (l < 0.2f) return false;
+    *hx = f[0] / l; *hz = f[2] / l;
+    return true;
+}
+
 static void applyDrive(char* c, char* m) {
     float* spd = (float*)(m + M_SPEED);
+    float* vel = (float*)(m + M_VEL);
     float t = gTorque.load(), w = gWeight.load();
     float thr = gDbgThr.load();
     if (!isfinite(*spd) || fabsf(*spd) > SPEED_CAP) return;
     float dt = *(float*)(c + C_DT);
     if (!(dt > 0.0005f && dt < 0.1f)) dt = 1.0f / 60.0f;
-    float eff = t / w; // more torque = more, heavier = less
-    if (eff > 1.0f && thr > 0.05f) {
-        *spd += (eff - 1.0f) * PUSH_K * (thr > 1.0f ? 1.0f : thr) * dt;      // push forward even with no grip
-    } else if (eff < 1.0f) {
-        float k = 1.0f - (1.0f - eff) * DRAG_K * dt;                           // heavier: lose speed
-        if (k > 0.5f) *spd *= k;
+
+    if (gApply.load()) {
+        float eff = t / w; // more torque = more, heavier = less
+        if (eff > 1.0f && thr > 0.05f) {
+            float a = (eff - 1.0f) * PUSH_K * (thr > 1.0f ? 1.0f : thr) * dt;
+            float hx, hz;
+            float pl = sqrtf(vel[0] * vel[0] + vel[2] * vel[2]);
+            if (pl > 0.2f && headingOf(m, &hx, &hz)) {
+                // push along where the car FACES (reverse gear pushes backwards), then re-derive speed + direction
+                float sgn = (*(int*)(c + C_DV + D_GEAR) < 0) ? -1.0f : 1.0f;
+                float nx = vel[0] * *spd + sgn * hx * a;
+                float nz = vel[2] * *spd + sgn * hz * a;
+                float ns = sqrtf(nx * nx + nz * nz);
+                if (ns > 0.0001f && isfinite(ns)) {
+                    vel[0] = nx / ns * pl;
+                    vel[2] = nz / ns * pl;
+                    *spd = ns;
+                }
+            } else {
+                *spd += a; // fallback: push along the travel direction
+            }
+        } else if (eff < 1.0f) {
+            float k = 1.0f - (1.0f - eff) * DRAG_K * dt;                           // heavier: lose speed
+            if (k > 0.5f) *spd *= k;
+        }
+    }
+
+    // 0% brake: brakes keep working even when the tires have no grip
+    if (gBrake.load()) {
+        float brk = *(float*)(c + C_DV + D_BRAKE);
+        if (brk > 0.05f && isfinite(brk)) {
+            if (brk > 1.0f) brk = 1.0f;
+            if (fabsf(*spd) < 0.3f) *spd = 0.0f;
+            else { float k = 1.0f - BRAKE_RATE * brk * dt; *spd *= (k > 0.0f ? k : 0.0f); }
+        }
     }
 }
 
@@ -195,7 +246,7 @@ static void h_carUpdate(void* self, void* mi) {
             gDbgSpd = *(float*)(m + M_SPEED);
             gDbgVel = sqrtf(vel[0]*vel[0] + vel[1]*vel[1] + vel[2]*vel[2]);
             gDbgAcc = *(float*)(m + M_ACCL);
-            if (gApply.load()) applyDrive(c, m);
+            if (gApply.load() || gBrake.load()) applyDrive(c, m);
         }
     }
     o_carUpdate(self, mi);
@@ -318,6 +369,7 @@ static void installHook() {
     if (gHookInstalled || !gInstalled) return;
     int e = InlineHook(S_CAR_UPDATE, (void*)h_carUpdate, (void**)&o_carUpdate);
     gErr = e;
+    if (verify(S_GETFORWARD)) { gGetFwd = (GetFwdFn)(gBase + S_GETFORWARD.rva); gStatus = gStatus.load() | (1 << 7); }
     if (e == 0) {
         gHookInstalled = true;
         gStatus = gStatus.load() | (1 << 1);
@@ -335,7 +387,7 @@ JNIEXPORT void JNICALL Java_com_flind_menu_Native_setFloat(JNIEnv*, jclass, jint
     if (id == 0 && v > 0.01f) gWeight = v;
     else if (id == 1 && v > 0.01f) gTorque = v;
 }
-// bool ids: 1 no body damage, 2 = install patches now, 3 tires at 0%, 4 car hook on/off, 5 apply torque/weight, 6 MAX GRIP (no drifting)
+// bool ids: 1 no body damage, 2 = install patches now, 3 tires at 0%, 4 car hook on/off, 5 apply torque/weight, 6 MAX GRIP (no drifting), 7 0% brake
 JNIEXPORT void JNICALL Java_com_flind_menu_Native_setBool(JNIEnv*, jclass, jint id, jboolean v) {
     if (id == 1)      { gNoDamage = (v != 0); std::lock_guard<std::mutex> lk(gMu); applyPatches(); }
     else if (id == 3) { gTire0 = (v != 0);    std::lock_guard<std::mutex> lk(gMu); applyPatches(); }
@@ -343,6 +395,7 @@ JNIEXPORT void JNICALL Java_com_flind_menu_Native_setBool(JNIEnv*, jclass, jint 
     else if (id == 4) { gHookOn = (v != 0); if (v) { install(); installHook(); } }
     else if (id == 5) { gApply = (v != 0); }
     else if (id == 6) { gMaxGrip = (v != 0);  std::lock_guard<std::mutex> lk(gMu); applyPatches(); }
+    else if (id == 7) { gBrake = (v != 0); }
 }
 JNIEXPORT jint JNICALL Java_com_flind_menu_Native_status(JNIEnv*, jclass) { return gStatus.load(); }
 JNIEXPORT jstring JNICALL Java_com_flind_menu_Native_debug(JNIEnv* env, jclass) {
