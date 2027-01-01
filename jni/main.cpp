@@ -48,7 +48,7 @@ constexpr float SPEED_CAP = 400.0f;
 
 // ---- settings (set from Java) ----
 static std::atomic<float> gWeight{1.0f}, gTorque{1.0f};
-static std::atomic<bool>  gNoDamage{false}, gTire0{false}, gHookOn{false}, gApply{false}, gMaxGrip{false}, gBrake{false};
+static std::atomic<bool>  gNoDamage{false}, gTire0{false}, gHookOn{false}, gApply{false}, gMaxGrip{false}, gBrake{false}, gFacing{false};
 static std::atomic<int>   gStatus{0};
 static std::atomic<int>   gErr{-1};     // Update hook install result (-1 = not tried, 0 = ok)
 static std::mutex gMu;
@@ -200,7 +200,7 @@ static void applyDrive(char* c, char* m) {
             float a = (eff - 1.0f) * PUSH_K * (thr > 1.0f ? 1.0f : thr) * dt;
             float hx, hz;
             float pl = sqrtf(vel[0] * vel[0] + vel[2] * vel[2]);
-            if (pl > 0.2f && headingOf(m, &hx, &hz)) {
+            if (gFacing.load() && pl > 0.2f && headingOf(m, &hx, &hz)) {
                 // push along where the car FACES (reverse gear pushes backwards), then re-derive speed + direction
                 float sgn = (*(int*)(c + C_DV + D_GEAR) < 0) ? -1.0f : 1.0f;
                 float nx = vel[0] * *spd + sgn * hx * a;
@@ -212,7 +212,7 @@ static void applyDrive(char* c, char* m) {
                     *spd = ns;
                 }
             } else {
-                *spd += a; // fallback: push along the travel direction
+                *spd += a; // classic push: along the travel direction (keeps sliding the way it travelled)
             }
         } else if (eff < 1.0f) {
             float k = 1.0f - (1.0f - eff) * DRAG_K * dt;                           // heavier: lose speed
@@ -387,7 +387,7 @@ JNIEXPORT void JNICALL Java_com_flind_menu_Native_setFloat(JNIEnv*, jclass, jint
     if (id == 0 && v > 0.01f) gWeight = v;
     else if (id == 1 && v > 0.01f) gTorque = v;
 }
-// bool ids: 1 no body damage, 2 = install patches now, 3 tires at 0%, 4 car hook on/off, 5 apply torque/weight, 6 MAX GRIP (no drifting), 7 0% brake
+// bool ids: 1 no body damage, 2 = install patches now, 3 tires at 0%, 4 car hook on/off, 5 apply torque/weight, 6 MAX GRIP (no drifting), 7 0% brake, 8 fixed physics (push follows facing)
 JNIEXPORT void JNICALL Java_com_flind_menu_Native_setBool(JNIEnv*, jclass, jint id, jboolean v) {
     if (id == 1)      { gNoDamage = (v != 0); std::lock_guard<std::mutex> lk(gMu); applyPatches(); }
     else if (id == 3) { gTire0 = (v != 0);    std::lock_guard<std::mutex> lk(gMu); applyPatches(); }
@@ -396,6 +396,7 @@ JNIEXPORT void JNICALL Java_com_flind_menu_Native_setBool(JNIEnv*, jclass, jint 
     else if (id == 5) { gApply = (v != 0); }
     else if (id == 6) { gMaxGrip = (v != 0);  std::lock_guard<std::mutex> lk(gMu); applyPatches(); }
     else if (id == 7) { gBrake = (v != 0); }
+    else if (id == 8) { gFacing = (v != 0); }
 }
 JNIEXPORT jint JNICALL Java_com_flind_menu_Native_status(JNIEnv*, jclass) { return gStatus.load(); }
 JNIEXPORT jstring JNICALL Java_com_flind_menu_Native_debug(JNIEnv* env, jclass) {
